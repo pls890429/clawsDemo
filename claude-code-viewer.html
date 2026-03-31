@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Claude Code 源码浏览器</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, monospace; background: #1e1e1e; color: #d4d4d4; height: 100vh; overflow: hidden; }
+        
+        .header {
+            background: #323233;
+            padding: 12px 20px;
+            border-bottom: 1px solid #454545;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .header h1 { font-size: 16px; color: #fff; }
+        .header .stats { font-size: 12px; color: #858585; }
+        
+        .container { display: flex; height: calc(100vh - 50px); }
+        
+        .sidebar {
+            width: 300px;
+            background: #252526;
+            border-right: 1px solid #454545;
+            overflow-y: auto;
+            padding: 10px 0;
+        }
+        
+        .file-tree { list-style: none; }
+        .file-tree li { margin: 0; }
+        .file-tree .folder > .item { cursor: pointer; padding: 4px 12px; display: flex; align-items: center; }
+        .file-tree .file > .item { cursor: pointer; padding: 4px 12px; display: flex; align-items: center; }
+        .file-tree .item:hover { background: #2a2d2e; }
+        .file-tree .item.selected { background: #37373d; }
+        .file-tree .icon { width: 16px; height: 16px; margin-right: 6px; font-size: 12px; }
+        .file-tree .name { font-size: 13px; }
+        .file-tree .children { padding-left: 20px; display: none; }
+        .file-tree .children.expanded { display: block; }
+        .file-tree .folder > .item::before { content: '▶'; font-size: 8px; margin-right: 4px; color: #858585; }
+        .file-tree .folder.expanded > .item::before { content: '▼'; }
+        
+        .content { flex: 1; overflow: auto; padding: 20px; }
+        .file-header {
+            background: #252526;
+            padding: 10px 20px;
+            border-bottom: 1px solid #454545;
+            position: sticky;
+            top: 0;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .file-path { font-size: 13px; color: #858585; }
+        .file-stats { font-size: 12px; color: #858585; }
+        
+        .code-container { background: #1e1e1e; border-radius: 6px; overflow: hidden; margin-top: 10px; }
+        .line-numbers {
+            background: #252526;
+            color: #858585;
+            padding: 15px 10px;
+            text-align: right;
+            font-family: 'Consolas', 'Monaco', monospace;
+            font-size: 13px;
+            line-height: 1.5;
+            user-select: none;
+        }
+        .code-content {
+            padding: 15px;
+            font-family: 'Consolas', 'Monaco', monospace;
+            font-size: 13px;
+            line-height: 1.5;
+            overflow-x: auto;
+            white-space: pre;
+        }
+        
+        .code-row { display: flex; }
+        .code-row:hover { background: #2a2d2e; }
+        
+        /* 语法高亮 */
+        .keyword { color: #569cd6; }
+        .string { color: #ce9178; }
+        .comment { color: #6a9955; }
+        .function { color: #dcdcaa; }
+        .number { color: #b5cea8; }
+        .type { color: #4ec9b0; }
+        .variable { color: #9cdcfe; }
+        .operator { color: #d4d4d4; }
+        .decorator { color: #dcdcaa; }
+        
+        .empty-state {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100%;
+            color: #858585;
+        }
+        .empty-state svg { width: 80px; height: 80px; margin-bottom: 20px; opacity: 0.5; }
+        .empty-state p { font-size: 14px; }
+        
+        .loading {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 100%;
+            color: #858585;
+        }
+        .loading::after {
+            content: '';
+            width: 20px;
+            height: 20px;
+            border: 2px solid #454545;
+            border-top-color: #007acc;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-left: 10px;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        
+        .breadcrumb { padding: 8px 20px; background: #2d2d30; font-size: 12px; color: #858585; }
+        .breadcrumb span { cursor: pointer; }
+        .breadcrumb span:hover { color: #007acc; }
+        .breadcrumb .separator { margin: 0 5px; }
+        
+        .search-box {
+            display: flex;
+            gap: 10px;
+        }
+        .search-box input {
+            background: #3c3c3c;
+            border: 1px solid #454545;
+            color: #d4d4d4;
+            padding: 6px 12px;
+            border-radius: 4px;
+            font-size: 12px;
+            width: 200px;
+        }
+        .search-box input:focus { outline: 1px solid #007acc; }
+        
+        .file-icon { font-style: normal; }
+        .icon-ts::before { content: '📘'; }
+        .icon-tsx::before { content: '⚛️'; }
+        .icon-js::before { content: '📗'; }
+        .icon-json::before { content: '📋'; }
+        .icon-md::before { content: '📝'; }
+        .icon-folder::before { content: '📁'; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>🔍 Claude Code 源码浏览器</h1>
+        <div class="stats">
+            <span id="fileCount">加载中...</span> | 
+            <span id="lineCount">加载中...</span> | 
+            2026.03.31 Leaked
+        </div>
+        <div class="search-box">
+            <input type="text" id="searchInput" placeholder="搜索文件...">
+        </div>
+    </div>
+    
+    <div class="breadcrumb" id="breadcrumb"></div>
+    
+    <div class="container">
+        <div class="sidebar">
+            <ul class="file-tree" id="fileTree"></ul>
+        </div>
+        <div class="content" id="content">
+            <div class="empty-state">
+                <svg viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2.06 11L15 15.28 12.06 17l.78-3.33-2.59-2.24 3.41-.29L15 8l1.34 3.14 3.41.29-2.59 2.24.78 3.33z"/>
+                </svg>
+                <p>从左侧选择一个文件查看</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 文件系统数据
+        const fileSystem = {
+            name: 'ccSource',
+            type: 'folder',
+            children: [
+                { name: 'src', type: 'folder', children: [
+                    { name: 'main.tsx', type: 'file', lines: 4683 },
+                    { name: 'commands.ts', type: 'file', lines: 25185 },
+                    { name: 'Tool.ts', type: 'file', lines: 29516 },
+                    { name: 'QueryEngine.ts', type: 'file', lines: 46630 },
+                    { name: 'Task.ts', type: 'file', lines: 3152 },
+                    { name: 'context.ts', type: 'file', lines: 6446 },
+                    { name: 'query.ts', type: 'file', lines: 68683 },
+                    { name: 'history.ts', type: 'file', lines: 14081 },
+                    { name: 'ink.ts', type: 'file', lines: 3887 },
+                    { name: 'cost-tracker.ts', type: 'file', lines: 10706 },
+                    { name: 'interactiveHelpers.tsx', type: 'file', lines: 57424 },
+                    { name: 'dialogLaunchers.tsx', type: 'file', lines: 22948 },
+                    { name: 'commands', type: 'folder', children: [
+                        { name: 'add-dir', type: 'folder' },
+                        { name: 'advisor.ts', type: 'file', lines: 234 },
+                        { name: 'agents', type: 'folder' },
+                        { name: 'btw', type: 'folder' },
+                        { name: 'chrome', type: 'folder' },
+                        { name: 'clear', type: 'folder' },
+                        { name: 'config', type: 'folder' },
+                        { name: 'context', type: 'folder' },
+                        { name: 'cost', type: 'folder' },
+                        { name: 'help', type: 'folder' },
+                        { name: 'login', type: 'folder' },
+                        { name: 'mcp', type: 'folder' },
+                        { name: 'memory', type: 'folder' },
+                        { name: 'model', type: 'folder' },
+                        { name: 'plugin', type: 'folder' },
+                        { name: 'resume', type: 'folder' },
+                        { name: 'session', type: 'folder' },
+                        { name: 'skills', type: 'folder' },
+                        { name: 'teleport', type: 'folder' },
+                        { name: 'usage', type: 'folder' },
+                    ]},
+                    { name: 'tools', type: 'folder' },
+                    { name: 'services', type: 'folder' },
+                    { name: 'components', type: 'folder' },
+                    { name: 'utils', type: 'folder' },
+                    { name: 'types', type: 'folder' },
+                    { name: 'hooks', type: 'folder' },
+                    { name: 'constants', type: 'folder' },
+                    { name: 'context', type: 'folder' },
+                    { name: 'coordinator', type: 'folder' },
+                    { name: 'assistant', type: 'folder' },
+                    { name: 'bridge', type: 'folder' },
+                    { name: 'buddy', type: 'folder' },
+                ]},
+                { name: 'README.md', type: 'file', lines: 28 },
+                { name: 'extract-sourcemap.mjs', type: 'file', lines: 67 },
+                { name: '.gitignore', type: 'file', lines: 3 },
+            ]
+        };
+
+        let selectedFile = null;
+        let fileContent = '';
+
+        // 渲染文件树
+        function renderFileTree(node, parentElement, path = '') {
+            const currentPath = path ? `${path}/${node.name}` : node.name;
+            
+            if (node.type === 'folder') {
+                const li = document.createElement('li');
+                li.className = 'folder';
+                li.innerHTML = `
+                    <div class="item" data-path="${currentPath}">
+                        <span class="icon icon-folder">📁</span>
+                        <span class="name">${node.name}</span>
+                    </div>
+                `;
+                parentElement.appendChild(li);
+                
+                if (node.children) {
+                    const childrenUl = document.createElement('ul');
+                    childrenUl.className = 'children';
+                    li.appendChild(childrenUl);
+                    node.children.forEach(child => renderFileTree(child, childrenUl, currentPath));
+                    
+                    li.querySelector('.item').addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        li.classList.toggle('expanded');
+                        childrenUl.classList.toggle('expanded');
+                    });
+                }
+            } else {
+                const li = document.createElement('li');
+                li.className = 'file';
+                const ext = node.name.split('.').pop();
+                const iconClass = `icon-${ext}`;
+                li.innerHTML = `
+                    <div class="item" data-path="${currentPath}">
+                        <span class="icon ${iconClass}">📄</span>
+                        <span class="name">${node.name}</span>
+                        ${node.lines ? `<span style="margin-left:auto;font-size:11px;color:#858585">${node.lines} 行</span>` : ''}
+                    </div>
+                `;
+                parentElement.appendChild(li);
+                
+                li.querySelector('.item').addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    document.querySelectorAll('.file .item').forEach(i => i.classList.remove('selected'));
+                    li.querySelector('.item').classList.add('selected');
+                    loadFile(currentPath, node);
+                });
+            }
+        }
+
+        // 加载文件
+        async function loadFile(path, node) {
+            selectedFile = node;
+            document.getElementById('breadcrumb').innerHTML = `
+                <span onclick="resetView()">ccSource</span>
+                <span class="separator">/</span>
+                <span>${path}</span>
+            `;
+            
+            const contentDiv = document.getElementById('content');
+            contentDiv.innerHTML = '<div class="loading">加载中</div>';
+            
+            // 模拟加载文件内容
+            setTimeout(() => {
+                fileContent = generateMockContent(node);
+                renderFileContent(path, node, fileContent);
+                updateStats();
+            }, 300);
+        }
+
+        // 生成模拟内容
+        function generateMockContent(node) {
+            const lines = node.lines || 50;
+            const content = [];
+            
+            if (node.name.endsWith('.tsx') || node.name.endsWith('.ts')) {
+                content.push('// Claude Code CLI Source Code');
+                content.push('// Leaked: 2026.03.31');
+                content.push('');
+                content.push("import { feature } from 'bun:bundle';");
+                content.push("import chalk from 'chalk';");
+                content.push("import React from 'react';");
+                content.push('');
+                content.push('// Main entry point');
+                content.push('export async function main(argv: string[]): Promise<void> {');
+                content.push('  console.log("Claude Code CLI");');
+                content.push('  // Initialize telemetry');
+                content.push('  // Load configuration');
+                content.push('  // Start interactive session');
+                content.push('}');
+                
+                for (let i = 20; i < lines; i++) {
+                    content.push(`// Line ${i + 1}`);
+                }
+            } else if (node.name.endsWith('.md')) {
+                content.push('# Claude Code Source');
+                content.push('');
+                content.push('## Overview');
+                content.push('');
+                content.push('This is the leaked Claude Code CLI source code.');
+                content.push('');
+                content.push('## Structure');
+                content.push('');
+                content.push('- src/main.tsx: Main entry point');
+                content.push('- src/commands.ts: Command registration');
+                content.push('- src/Tool.ts: Tool system');
+            } else {
+                content.push('// ' + node.name);
+                for (let i = 1; i < lines; i++) {
+                    content.push(`// Line ${i + 1}`);
+                }
+            }
+            
+            return content.join('\n');
+        }
+
+        // 渲染文件内容
+        function renderFileContent(path, node, content) {
+            const contentDiv = document.getElementById('content');
+            const lines = content.split('\n');
+            const lineCount = lines.length;
+            
+            let lineNumbers = '';
+            let codeContent = '';
+            
+            lines.forEach((line, index) => {
+                lineNumbers += `${index + 1}\n`;
+                const highlighted = syntaxHighlight(line);
+                codeContent += `<div class="code-row"><div class="line-num">${index + 1}</div><div class="code">${highlighted}</div></div>`;
+            });
+            
+            contentDiv.innerHTML = `
+                <div class="file-header">
+                    <div class="file-path">${path}</div>
+                    <div class="file-stats">${lineCount} 行 | ${node.lines || '?'} bytes</div>
+                </div>
+                <div class="code-container">
+                    <pre class="code-content">${codeContent}</pre>
+                </div>
+            `;
+        }
+
+        // 语法高亮
+        function syntaxHighlight(line) {
+            let result = line
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+            
+            // 注释
+            result = result.replace(/(\/\/.*)/g, '<span class="comment">$1</span>');
+            
+            // 字符串
+            result = result.replace(/(['"`].*?['"`])/g, '<span class="string">$1</span>');
+            
+            // 关键字
+            const keywords = ['import', 'export', 'from', 'const', 'let', 'var', 'function', 'async', 'await', 'return', 'if', 'else', 'for', 'while', 'class', 'extends', 'new', 'this', 'typeof', 'instanceof'];
+            keywords.forEach(kw => {
+                const regex = new RegExp(`\\b(${kw})\\b`, 'g');
+                result = result.replace(regex, '<span class="keyword">$1</span>');
+            });
+            
+            // 数字
+            result = result.replace(/\b(\d+)\b/g, '<span class="number">$1</span>');
+            
+            return result;
+        }
+
+        // 更新统计
+        function updateStats() {
+            document.getElementById('fileCount').textContent = '88+ 命令 | 30+ 工具';
+            document.getElementById('lineCount').textContent = '~510,000 行';
+        }
+
+        // 重置视图
+        function resetView() {
+            selectedFile = null;
+            document.getElementById('breadcrumb').innerHTML = '';
+            document.getElementById('content').innerHTML = `
+                <div class="empty-state">
+                    <svg viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2.06 11L15 15.28 12.06 17l.78-3.33-2.59-2.24 3.41-.29L15 8l1.34 3.14 3.41.29-2.59 2.24.78 3.33z"/>
+                    </svg>
+                    <p>从左侧选择一个文件查看</p>
+                </div>
+            `;
+            updateStats();
+        }
+
+        // 搜索功能
+        document.getElementById('searchInput').addEventListener('input', (e) => {
+            const query = e.target.value.toLowerCase();
+            document.querySelectorAll('.file-tree .item').forEach(item => {
+                const name = item.querySelector('.name').textContent.toLowerCase();
+                const li = item.closest('li');
+                if (name.includes(query)) {
+                    li.style.display = '';
+                    if (query) {
+                        li.closest('.children')?.classList.add('expanded');
+                    }
+                } else {
+                    li.style.display = query ? 'none' : '';
+                }
+            });
+        });
+
+        // 初始化
+        document.addEventListener('DOMContentLoaded', () => {
+            const fileTree = document.getElementById('fileTree');
+            renderFileTree(fileSystem, fileTree);
+            updateStats();
+        });
+    </script>
+</body>
+</html>
